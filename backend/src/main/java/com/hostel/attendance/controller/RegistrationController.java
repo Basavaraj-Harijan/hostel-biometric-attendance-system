@@ -2,12 +2,14 @@ package com.hostel.attendance.controller;
 
 import com.hostel.attendance.model.Student;
 import com.hostel.attendance.repository.StudentRepository;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
 import java.util.List;
 
 @RestController
 @RequestMapping("/api/students")
-@CrossOrigin(origins = "http://localhost:5173")
+@CrossOrigin(origins = "*")
 public class RegistrationController {
 
     private final StudentRepository studentRepo;
@@ -22,7 +24,12 @@ public class RegistrationController {
     }
 
     @PostMapping
-    public Student saveStudent(@RequestBody Student student) {
-        return studentRepo.save(student);
+    public ResponseEntity<Student> registerStudent(@RequestBody Student student) {
+        student.setId(null); // MySQL ತಾನಾಗಿಯೇ 1, 2, 3... Auto-Increment ಕೊಡುತ್ತದೆ
+        if (student.getStatus() == null || student.getStatus().isEmpty()) {
+            student.setStatus("Active");
+        }
+        Student saved = studentRepo.save(student);
+        return ResponseEntity.ok(saved);
     }
 }

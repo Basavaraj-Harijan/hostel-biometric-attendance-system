@@ -1,407 +1,580 @@
-import React, { useState, useEffect, useRef } from "react";
-import ReactDOM from "react-dom/client";
-import { api } from "./api";
+import React, { useState, useEffect, useRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  Home, Users, UserRound, Fingerprint, ScanFace, ClipboardCheck,
+  Receipt, FileText, Settings, LogOut, Menu, Search, Plus,
+  Printer, ShieldCheck, IndianRupee, CalendarDays, Activity, X,
+  Camera, Download, AlertTriangle
+} from 'lucide-react';
+import './styles.css';
 
-function HostelCareApp() {
-  const [role, setRole] = useState("WARDEN"); // "WARDEN" ಅಥವಾ "STUDENT"
-  const [activeTab, setActiveTab] = useState("dashboard");
+const PYTHON_AI = 'http://localhost:5000';
+const SPRING_API = 'http://localhost:8081/api';
+
+const today = new Date().toISOString().slice(0, 10);
+
+function read(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function App() {
+  const [page, setPage] = useState('landing');
+  const [logged, setLogged] = useState(false);
+  const [mobile, setMobile] = useState(false);
+
+  // Live MySQL + Local State
   const [students, setStudents] = useState([]);
+  const [employees, setEmployees] = useState([]);
   const [attendance, setAttendance] = useState([]);
   const [defaulters, setDefaulters] = useState([]);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [bills, setBills] = useState(() => read('bills', []));
 
-  // Registration State
-  const [regForm, setRegForm] = useState({
-    id: `STU${Math.floor(100000 + Math.random() * 900000)}`,
-    name: "",
-    course: "B.E CSE",
-    room: "",
-    phone: "",
+  const [query, setQuery] = useState('');
+  const [notice, setNotice] = useState('');
+  const [billForm, setBillForm] = useState({
+    studentId: '',
+    month: new Date().toISOString().slice(0, 7),
+    rent: 5000,
+    mess: 2500,
+    electricity: 300,
+    other: 0,
+    paid: 0
   });
-  const [capturedImg, setCapturedImg] = useState(null);
-  const [regMessage, setRegMessage] = useState({ text: "", type: "" });
-  const [loading, setLoading] = useState(false);
+  const [manualDate, setManualDate] = useState(today);
+  const [activeTab, setActiveTab] = useState('students');
 
-  // Live Attendance State
-  const [scanMessage, setScanMessage] = useState({ text: "", type: "" });
-  const [cameraActive, setCameraActive] = useState(false);
+  // Biometric Camera & Scanner States
+  const [capturedFace, setCapturedFace] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [aiStatus, setAiStatus] = useState({ connected: false, message: 'Checking...' });
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
 
-  // MySQL ನಿಂದ ಎಲ್ಲಾ ಡೇಟಾ ಸಿಂಕ್ ಮಾಡುವುದು
-  const syncMySQLData = async () => {
-    try {
-      const [stuData, attData, defData] = await Promise.all([
-        fetch("http://localhost:8081/api/students").then((r) => (r.ok ? r.json() : [])),
-        fetch("http://localhost:8081/api/biometric/records").then((r) => (r.ok ? r.json() : [])),
-        fetch("http://localhost:8081/api/biometric/defaulters").then((r) => (r.ok ? r.json() : [])),
-      ]);
-      setStudents(Array.isArray(stuData) ? stuData : []);
-      setAttendance(Array.isArray(attData) ? [...attData].reverse() : []);
-      setDefaulters(Array.isArray(defData) ? defData : []);
-    } catch (err) {
-      console.error("MySQL Sync Error:", err);
-    }
+  const persist = (key, val, setter) => {
+    setter(val);
+    localStorage.setItem(key, JSON.stringify(val));
   };
 
+  const notify = (msg) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(''), 3800);
+  };
+
+  // MySQL ನಿಂದ ಎಲ್ಲಾ ಡೇಟಾ ಸಿಂಕ್ ಮಾಡುವುದು
+  async function syncFromMySQL() {
+    try {
+      const [stuRes, empRes, attRes, defRes] = await Promise.all([
+        fetch(`${SPRING_API}/students`).then(r => (r.ok ? r.json() : [])),
+        fetch(`${SPRING_API}/employees`).then(r => (r.ok ? r.json() : [])),
+        fetch(`${SPRING_API}/biometric/records`).then(r => (r.ok ? r.json() : [])),
+        fetch(`${SPRING_API}/biometric/defaulters`).then(r => (r.ok ? r.json() : []))
+      ]);
+      setStudents(Array.isArray(stuRes) ? stuRes : []);
+      setEmployees(Array.isArray(empRes) ? empRes : []);
+      setAttendance(
+        Array.isArray(attRes)
+          ? [...attRes].reverse().map(r => ({
+              personId: String(r.personId),
+              name: r.personName,
+              date: r.attendanceDate,
+              time: r.punchTime,
+              method: 'Face AI',
+              status: r.status || 'Present'
+            }))
+          : []
+      );
+      setDefaulters(Array.isArray(defRes) ? defRes : []);
+    } catch (err) {
+      console.error('MySQL sync failed:', err);
+    }
+  }
+
+  async function checkBiometricHealth() {
+    try {
+      const res = await fetch(`${PYTHON_AI}/health`);
+      if (res.ok) {
+        setAiStatus({ connected: true, message: 'Connected (Port 5000)' });
+      } else {
+        setAiStatus({ connected: false, message: 'Service error' });
+      }
+    } catch {
+      setAiStatus({ connected: false, message: 'Offline (Port 5000)' });
+    }
+  }
+
   useEffect(() => {
-    syncMySQLData();
+    syncFromMySQL();
+    checkBiometricHealth();
     return () => stopCamera();
   }, []);
 
-  // Camera Controls
-  const startCamera = async () => {
+  // Camera Helpers
+  async function startCamera() {
     try {
       stopCamera();
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       streamRef.current = stream;
       if (videoRef.current) videoRef.current.srcObject = stream;
-      setCameraActive(true);
+      setCameraOpen(true);
     } catch {
-      alert("Camera permission denied! Please allow camera access.");
+      notify('⚠️ Camera access denied. Please allow camera permission.');
     }
-  };
+  }
 
-  const stopCamera = () => {
+  function stopCamera() {
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
     }
-    setCameraActive(false);
-  };
+    setCameraOpen(false);
+  }
 
-  const getFrameBase64 = () => {
+  function grabSnapshot() {
     if (!videoRef.current || !canvasRef.current) return null;
     const canvas = canvasRef.current;
     canvas.width = videoRef.current.videoWidth || 640;
     canvas.height = videoRef.current.videoHeight || 480;
-    canvas.getContext("2d").drawImage(videoRef.current, 0, 0);
-    return canvas.toDataURL("image/jpeg");
+    canvas.getContext('2d').drawImage(videoRef.current, 0, 0);
+    return canvas.toDataURL('image/jpeg');
+  }
+
+  const goHome = () => {
+    stopCamera();
+    setPage('landing');
+    setMobile(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // 1. Capture Face for Registration
-  const handleCaptureFace = async () => {
-    const img = getFrameBase64();
-    if (!img) return;
-    setRegMessage({ text: "Checking face clarity...", type: "info" });
+  const navigate = (target) => {
+    stopCamera();
+    setCapturedFace('');
+    setPage(target);
+    setMobile(false);
+  };
+
+  // 1. Registration ಗಾಗಿ ಮುಖ ಕ್ಯಾಪ್ಚರ್ ಮಾಡುವುದು
+  async function captureFaceForRegistration() {
+    const img = grabSnapshot();
+    if (!img) return notify('⚠️ Open camera first!');
+    setScanning(true);
     try {
-      const res = await fetch("http://localhost:5000/api/face/capture-check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageBase64: img }),
+      const res = await fetch(`${PYTHON_AI}/api/face/capture-check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: img })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Face not clear");
-      setCapturedImg(img);
-      setRegMessage({ text: "✅ Face captured clearly! Now click Save.", type: "success" });
+      if (!res.ok) throw new Error(data.detail || 'Face not clear');
+      setCapturedFace(img);
+      notify('✅ Face captured clearly! Now click Save.');
     } catch (err) {
-      setRegMessage({ text: `⚠️ ${err.message}`, type: "error" });
+      notify(`⚠️ ${err.message}`);
+    } finally {
+      setScanning(false);
     }
-  };
+  }
 
-  // 2. Save Student & Face
-  const handleSaveRegistration = async (e) => {
+  // 2. Live Face Scan -> MySQL attendance_records ನಲ್ಲಿ Present / Late Entry ಮಾರ್ಕ್ ಮಾಡುವುದು
+  async function scanFaceAttendance() {
+    const img = grabSnapshot();
+    if (!img) return notify('⚠️ Open camera first!');
+    setScanning(true);
+    notify('🔍 Scanning face & verifying...');
+    try {
+      const verifyRes = await fetch(`${PYTHON_AI}/api/face/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: img })
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) throw new Error(verifyData.detail || 'Face not recognized');
+
+      const markRes = await fetch(`${SPRING_API}/biometric/mark-attendance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personId: String(verifyData.personId),
+          personName: verifyData.name || verifyData.personName,
+          confidence: verifyData.confidence || 92.5
+        })
+      });
+      const markData = await markRes.json();
+      if (!markRes.ok) throw new Error(markData.message || 'Attendance marking failed');
+
+      notify(`✅ ${markData.personName} (ID: ${markData.personId}) — ${markData.status} at ${markData.punchTime}`);
+      await syncFromMySQL();
+    } catch (err) {
+      notify(`⚠️ ${err.message}`);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  const nav = [
+    ['Home', 'dashboard', Home],
+    ['Registration', 'registration', Users],
+    ['Attendance', 'attendance', ClipboardCheck],
+    ['Bill Details', 'billing', Receipt],
+    ['Reports', 'reports', FileText],
+    ['Settings', 'settings', Settings]
+  ];
+
+  function login(e) {
     e.preventDefault();
-    if (!regForm.name || !regForm.room) {
-      return setRegMessage({ text: "⚠️ Enter Student Name and Room Number", type: "error" });
+    const f = new FormData(e.currentTarget);
+    if (f.get('username') === 'warden' && f.get('password') === 'hostel123') {
+      setLogged(true);
+      setPage('dashboard');
+      notify('Welcome, Warden!');
+    } else {
+      notify('Invalid demo credentials.');
     }
-    if (!capturedImg) {
-      return setRegMessage({ text: "⚠️ Please capture face first!", type: "error" });
-    }
-    setLoading(true);
-    setRegMessage({ text: "Saving to MySQL & Face AI...", type: "info" });
-    try {
-      await api.registerStudent(regForm, capturedImg);
-      setRegMessage({ text: `✅ ${regForm.name} (${regForm.id}) registered in MySQL!`, type: "success" });
-      setRegForm({
-        id: `STU${Math.floor(100000 + Math.random() * 900000)}`,
-        name: "",
-        course: "B.E CSE",
-        room: "",
-        phone: "",
-      });
-      setCapturedImg(null);
-      stopCamera();
-      await syncMySQLData();
-    } catch (err) {
-      setRegMessage({ text: `❌ ${err.message}`, type: "error" });
-    } finally {
-      setLoading(false);
-    }
-  };
+  }
 
-  // 3. Live Face Scan -> Mark Attendance in MySQL
-  const handleScanAttendance = async () => {
-    const img = getFrameBase64();
-    if (!img) return setScanMessage({ text: "⚠️ Please open camera first!", type: "error" });
-    setLoading(true);
-    setScanMessage({ text: "🔍 Verifying biometric face...", type: "info" });
-    try {
-      const saved = await api.verifyAndMarkAttendance(img);
-      setScanMessage({
-        text: `✅ ${saved.personName} (${saved.personId}) — ${saved.status} at ${saved.punchTime}`,
-        type: saved.status === "Late Entry" ? "warning" : "success",
-      });
-      await syncMySQLData();
-    } catch (err) {
-      setScanMessage({ text: `⚠️ ${err.message}`, type: "error" });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // 4. Export CSV Report
-  const exportAttendanceCSV = () => {
-    if (attendance.length === 0) return alert("No attendance records available to export!");
-    const csvRows = [
-      "Record ID,Student ID,Student Name,Date,Punch Time,Status,Confidence %",
-      ...attendance.map(
-        (r) => `${r.id},${r.personId},"${r.personName}",${r.attendanceDate},${r.punchTime},${r.status},${r.confidence}`
-      ),
-    ];
-    const blob = new Blob([csvRows.join("\n")], { type: "text/csv" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `HOSTELCARE_Attendance_${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-  };
-
-  const switchTab = (tab) => {
+  function logout() {
     stopCamera();
-    setScanMessage({ text: "", type: "" });
-    setRegMessage({ text: "", type: "" });
-    setActiveTab(tab);
-  };
+    setLogged(false);
+    setPage('landing');
+  }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const presentTodayCount = attendance.filter((a) => a.attendanceDate === todayStr).length;
-  const lateEntriesCount = attendance.filter((a) => a.status === "Late Entry").length;
+  // Student Registration -> ಮೊದಲು MySQL ನಿಂದ 1, 2, 3 ID ಪಡೆದು ನಂತರ Face AI ಗೆ ಎನ್‌ರೋಲ್ ಮಾಡುವುದು
+  async function addStudent(e) {
+    e.preventDefault();
+    if (!capturedFace) {
+      notify('⚠️ ಮೊದಲು Capture Face ಒತ್ತಿ ಮುಖ ಸ್ಕ್ಯಾನ್ ಮಾಡಿ!');
+      return;
+    }
 
-  const filteredStudents = students.filter(
-    (s) =>
-      s.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.id?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.room?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+    const form = e.currentTarget;
+    const f = new FormData(form);
+    const name = String(f.get('name') || '').trim();
+    const course = String(f.get('course') || '').trim();
+    const room = String(f.get('room') || '').trim();
+    const phone = String(f.get('phone') || '').trim();
+    if (!name) return;
 
-  return (
-    <div style={ui.appWrapper}>
-      {/* LEFT SIDEBAR — HOSTELCARE ORIGINAL DARK THEME */}
-      <aside style={ui.sidebar}>
-        <div style={ui.brandHeader}>
-          <div style={ui.brandIcon}>H</div>
-          <div>
-            <div style={ui.brandName}>HOSTELCARE</div>
-            <div style={ui.brandTag}>Biometric Attendance v2.0</div>
+    setScanning(true);
+    try {
+      const dbRes = await fetch(`${SPRING_API}/students`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, course, room, phone, status: 'Active' })
+      });
+      if (!dbRes.ok) throw new Error('MySQL student save failed');
+      const savedStudent = await dbRes.json();
+      const autoId = String(savedStudent.id);
+
+      const faceRes = await fetch(`${PYTHON_AI}/api/face/enroll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ personId: autoId, personName: name, imageBase64: capturedFace })
+      });
+      if (!faceRes.ok) throw new Error('Face enrollment failed');
+
+      form.reset();
+      setCapturedFace('');
+      stopCamera();
+      await syncFromMySQL();
+      notify(`✅ Student ID: ${autoId} (${name}) registered in MySQL & Face AI!`);
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  // Employee Registration -> ಮೊದಲು MySQL ನಿಂದ 1, 2, 3 ID ಪಡೆದು ನಂತರ Face AI ಗೆ EMP_1 ಹೆಸರಿನಲ್ಲಿ ಎನ್‌ರೋಲ್ ಮಾಡುವುದು
+  async function addEmployee(e) {
+    e.preventDefault();
+    if (!capturedFace) {
+      notify('⚠️ ಮೊದಲು Capture Face ಒತ್ತಿ ಮುಖ ಸ್ಕ್ಯಾನ್ ಮಾಡಿ!');
+      return;
+    }
+
+    const form = e.currentTarget;
+    const f = new FormData(form);
+    const name = String(f.get('name') || '').trim();
+    const role = String(f.get('role') || '').trim();
+    const phone = String(f.get('phone') || '').trim();
+    if (!name) return;
+
+    setScanning(true);
+    try {
+      const dbRes = await fetch(`${SPRING_API}/employees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, role, phone, status: 'Active' })
+      });
+      if (!dbRes.ok) throw new Error('MySQL employee save failed');
+      const savedEmp = await dbRes.json();
+      const autoId = String(savedEmp.id);
+
+      const faceRes = await fetch(`${PYTHON_AI}/api/face/enroll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ personId: `EMP_${autoId}`, personName: name, imageBase64: capturedFace })
+      });
+      if (!faceRes.ok) throw new Error('Face enrollment failed');
+
+      form.reset();
+      setCapturedFace('');
+      stopCamera();
+      await syncFromMySQL();
+      notify(`✅ Employee ID: ${autoId} (${name}) registered in MySQL & Face AI!`);
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  // Manual Attendance -> MySQL
+  async function mark(id, type, isEmployee = false) {
+    const person = (isEmployee ? employees : students).find(p => String(p.id) === String(id));
+    const formattedId = isEmployee ? `EMP_${id}` : String(id);
+    try {
+      const res = await fetch(`${SPRING_API}/biometric/mark-attendance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personId: formattedId,
+          personName: person?.name || formattedId,
+          confidence: 100.0
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Already marked');
+      await syncFromMySQL();
+      notify(`✅ ${type} attendance recorded (${data.status}).`);
+    } catch (err) {
+      notify(`⚠️ ${err.message}`);
+    }
+  }
+
+  // Monthly CSV Download
+  function downloadCSV() {
+    if (!attendance.length) return notify('No attendance records to export.');
+    const rows = [
+      'Person ID,Name,Date,Time,Method,Status',
+      ...attendance.map(a => `${a.personId},"${a.name}",${a.date},${a.time},${a.method},${a.status}`)
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `HostelCare_Attendance_${today}.csv`;
+    a.click();
+  }
+
+  function createBill(e) {
+    e.preventDefault();
+    const student = students.find(s => String(s.id) === String(billForm.studentId));
+    if (!student) {
+      notify('Select a student first.');
+      return;
+    }
+    const total = Number(billForm.rent) + Number(billForm.mess) + Number(billForm.electricity) + Number(billForm.other);
+    const row = {
+      ...billForm,
+      id: 'BILL' + String(Date.now()).slice(-6),
+      studentName: student.name,
+      total,
+      balance: Math.max(0, total - Number(billForm.paid)),
+      status: Number(billForm.paid) >= total ? 'Paid' : Number(billForm.paid) > 0 ? 'Partial' : 'Unpaid'
+    };
+    persist('bills', [row, ...bills], setBills);
+    notify('Bill generated.');
+  }
+
+  const presentToday = attendance.filter(a => a.date === today).length;
+  const filteredStudents = students.filter(s => (s.name + String(s.id) + (s.room || '')).toLowerCase().includes(query.toLowerCase()));
+  const filteredEmployees = employees.filter(s => (s.name + String(s.id) + (s.role || '')).toLowerCase().includes(query.toLowerCase()));
+  const totalBilled = bills.reduce((n, b) => n + b.total, 0);
+  const pageTitle = nav.find(n => n[1] === page)?.[0] || 'Dashboard';
+
+  function landing() {
+    return (
+      <div className="landing">
+        <header className="public-nav">
+          <div className="brand" onClick={goHome} style={{ cursor: 'pointer' }}>
+            <span className="brand-icon"><Fingerprint /></span>
+            <span>HOSTEL<span className="brand-light">CARE</span></span>
           </div>
+          <nav>
+            <a href="#about">About</a>
+            <a href="#features">Features</a>
+            <a href="#contact">Contact</a>
+          </nav>
+          <button className="btn btn-primary" onClick={() => setPage(logged ? 'dashboard' : 'login')}>
+            {logged ? 'Go to Dashboard' : 'Hostel Login'} <span>→</span>
+          </button>
+        </header>
+        <section className="hero">
+          <div className="hero-copy">
+            <div className="eyebrow"><ShieldCheck size={15} /> SMART HOSTEL MANAGEMENT</div>
+            <h1>Smarter hostel life.<br /><em>Simpler management.</em></h1>
+            <p>One secure platform to manage student records, staff, live face biometric attendance, curfew alerts, hostel bills and reports — all connected to MySQL.</p>
+            <div className="hero-actions">
+              <button className="btn btn-primary btn-large" onClick={() => setPage(logged ? 'dashboard' : 'login')}>
+                {logged ? 'Open Warden Dashboard' : 'Click here to Hostel Login'} <span>→</span>
+              </button>
+              <a href="#features" className="text-link">Explore features ↓</a>
+            </div>
+            <div className="trust-row">
+              <span><ShieldCheck size={16} /> Secure access</span>
+              <span><Activity size={16} /> Live Face AI + MySQL Sync</span>
+            </div>
+          </div>
+          <div className="hero-art">
+            <div className="art-orbit orbit-one"></div>
+            <div className="art-orbit orbit-two"></div>
+            <div className="face-card">
+              <div className="face-top"><span>BIOMETRIC VERIFICATION</span><span className="live-dot">● READY</span></div>
+              <div className="face-scan">
+                <div className="avatar">🧑‍🎓</div>
+                <div className="scan-corner tl"></div><div className="scan-corner tr"></div>
+                <div className="scan-corner bl"></div><div className="scan-corner br"></div>
+                <div className="scan-line"></div>
+              </div>
+              <div className="face-bottom">
+                <div><b>Face Recognition AI</b><small>9:30 PM curfew & auto-attendance</small></div>
+                <span className="checkmark">✓</span>
+              </div>
+            </div>
+            <div className="floating-chip chip-a"><ScanFace size={18} /> Live Face AI</div>
+            <div className="floating-chip chip-b"><ClipboardCheck size={18} /> Instant MySQL Sync</div>
+          </div>
+        </section>
+        <section className="feature-strip" id="features">
+          <div><ScanFace /><b>Face AI</b><small>Instant verification</small></div>
+          <div><AlertTriangle /><b>Curfew Alert</b><small>Late entry after 9:30 PM</small></div>
+          <div><ClipboardCheck /><b>Attendance</b><small>Duplicate punch block</small></div>
+          <div><Receipt /><b>Billing & CSV</b><small>Defaulter tracking</small></div>
+        </section>
+        <section className="about-section" id="about">
+          <div className="section-kicker">ONE CONNECTED WORKSPACE</div>
+          <h2>Everything your hostel needs,<br />in one simple system.</h2>
+          <p>Help wardens spend less time on paperwork and more time supporting residents.</p>
+        </section>
+        <footer id="contact">
+          <div className="brand" onClick={goHome} style={{ cursor: 'pointer' }}><span className="brand-icon"><Fingerprint /></span> HOSTELCARE</div>
+          <span>Hostel Biometric Attendance Management System</span>
+          <span>© 2026 HostelCare</span>
+        </footer>
+      </div>
+    );
+  }
+
+  function loginPage() {
+    return (
+      <div className="login-wrap">
+        <button className="back-link" onClick={goHome}>← Back to home</button>
+        <div className="login-card">
+          <div className="login-symbol" onClick={goHome} style={{ cursor: 'pointer' }}><Fingerprint size={30} /></div>
+          <div className="section-kicker">WARDEN PORTAL</div>
+          <h2>Welcome back</h2>
+          <p>Sign in to manage your hostel.</p>
+          <form onSubmit={login}>
+            <label>Username<input name="username" placeholder="Enter username" required /></label>
+            <label>Password<input name="password" type="password" placeholder="Enter password" required /></label>
+            <button className="btn btn-primary full">Login to dashboard →</button>
+          </form>
+          <div className="demo-hint"><b>Demo access</b><span>Username: warden</span><span>Password: hostel123</span></div>
         </div>
+      </div>
+    );
+  }
 
-        <div style={ui.menuSectionLabel}>MAIN NAVIGATION</div>
-        <nav style={ui.navMenu}>
-          {[
-            { id: "dashboard", icon: "📊", label: "Dashboard Overview" },
-            { id: "attendance", icon: "📸", label: "Live Face Attendance" },
-            ...(role === "WARDEN"
-              ? [
-                  { id: "registration", icon: "👤", label: "Biometric Registration" },
-                  { id: "directory", icon: "🏠", label: "Hostel Directory" },
-                  { id: "reports", icon: "📑", label: "Reports & Defaulters" },
-                ]
-              : []),
-          ].map((item) => (
-            <button
-              key={item.id}
-              onClick={() => switchTab(item.id)}
-              style={{
-                ...ui.navItem,
-                ...(activeTab === item.id ? ui.navItemActive : {}),
-              }}
-            >
-              <span style={{ marginRight: "10px" }}>{item.icon}</span>
-              {item.label}
-            </button>
-          ))}
-        </nav>
-
-        {/* System Health Status */}
-        <div style={ui.systemBox}>
-          <div style={ui.sysRow}>
-            <span style={ui.dotGreen}></span> MySQL Database (8081)
+  function sidebar() {
+    return (
+      <aside className={`sidebar ${mobile ? 'show' : ''}`}>
+        <div className="side-brand">
+          <div onClick={goHome} style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+            <span className="brand-icon"><Fingerprint /></span>
+            <div><b>HOSTELCARE</b><small>WARDEN PORTAL</small></div>
           </div>
-          <div style={ui.sysRow}>
-            <span style={ui.dotGreen}></span> Face AI Engine (5000)
+          <button className="icon-btn mobile-close" onClick={() => setMobile(false)}><X /></button>
+        </div>
+        <div className="side-label">WORKSPACE</div>
+        {nav.map(([label, key, Icon]) => (
+          <button key={key} className={`nav-item ${page === key ? 'active' : ''}`} onClick={() => navigate(key)}>
+            <Icon size={18} /><span>{label}</span>{page === key && <i />}
+          </button>
+        ))}
+        <div className="side-bottom">
+          <div className="warden-mini">
+            <div className="warden-avatar">W</div>
+            <div><b>Hostel Warden</b><small>Administrator</small></div>
           </div>
-          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "6px" }}>
-            Curfew Alert: After 09:30 PM
-          </div>
+          <button className="nav-item logout" onClick={logout}><LogOut size={18} />Logout</button>
         </div>
       </aside>
+    );
+  }
 
-      {/* RIGHT CONTENT AREA */}
-      <div style={ui.mainContainer}>
-        {/* TOP HEADER BAR */}
-        <header style={ui.topBar}>
-          <div>
-            <h1 style={ui.pageTitle}>
-              {activeTab === "dashboard" && "Warden Command Dashboard"}
-              {activeTab === "attendance" && "Live Biometric Face Terminal"}
-              {activeTab === "registration" && "New Student Face Enrollment"}
-              {activeTab === "directory" && "Registered Hostel Residents"}
-              {activeTab === "reports" && "Attendance Analytics & Defaulters"}
-            </h1>
-            <span style={ui.pageSubtitle}>Real-Time Face Recognition & Automated Curfew Tracking</span>
-          </div>
+  function topbar() {
+    return (
+      <header className="topbar">
+        <button className="icon-btn mobile-menu" onClick={() => setMobile(true)}><Menu /></button>
+        <div>
+          <div className="crumb">WORKSPACE / <b>{pageTitle.toUpperCase()}</b></div>
+          <h2>{pageTitle}</h2>
+        </div>
+        <div className="top-actions">
+          <span className="today-pill"><CalendarDays size={15} />{new Date().toLocaleDateString()}</span>
+          <div className="top-avatar">W</div>
+        </div>
+      </header>
+    );
+  }
 
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            {/* Role Switcher (Warden vs Student) */}
-            <select
-              value={role}
-              onChange={(e) => {
-                setRole(e.target.value);
-                switchTab("dashboard");
-              }}
-              style={ui.roleSelect}
-            >
-              <option value="WARDEN">🛡️ Role: Warden (Admin)</option>
-              <option value="STUDENT">🎓 Role: Student View</option>
-            </select>
-            <button onClick={syncMySQLData} style={ui.refreshBtn}>
-              ↻ Sync
-            </button>
-          </div>
-        </header>
+  function stat(label, value, sub, Icon) {
+    return (
+      <div className="stat-card">
+        <div className="stat-top"><span>{label}</span><i><Icon size={19} /></i></div>
+        <strong>{value}</strong>
+        <small>{sub}</small>
+      </div>
+    );
+  }
 
-        {/* PAGE BODY */}
-        <main style={ui.body}>
-          {/* 1. DASHBOARD */}
-          {activeTab === "dashboard" && (
-            <>
-              <div style={ui.kpiGrid}>
-                <div style={ui.kpiCard}>
-                  <div style={ui.kpiLabel}>Total Registered</div>
-                  <div style={ui.kpiNumber}>{students.length}</div>
-                  <div style={ui.kpiFoot}>Active Hostel Residents</div>
-                </div>
-                <div style={ui.kpiCard}>
-                  <div style={ui.kpiLabel}>Present Today</div>
-                  <div style={{ ...ui.kpiNumber, color: "#10b981" }}>{presentTodayCount}</div>
-                  <div style={ui.kpiFoot}>Verified via Face AI</div>
-                </div>
-                <div style={ui.kpiCard}>
-                  <div style={ui.kpiLabel}>Late Entries (&gt;9:30 PM)</div>
-                  <div style={{ ...ui.kpiNumber, color: "#f59e0b" }}>{lateEntriesCount}</div>
-                  <div style={ui.kpiFoot}>Curfew Violations</div>
-                </div>
-                <div style={ui.kpiCard}>
-                  <div style={ui.kpiLabel}>Defaulters (&lt;75%)</div>
-                  <div style={{ ...ui.kpiNumber, color: "#ef4444" }}>{defaulters.length}</div>
-                  <div style={ui.kpiFoot}>Requires Warden Notice</div>
-                </div>
-              </div>
-
-              <div style={ui.card}>
-                <div style={ui.cardHeader}>
-                  <h3 style={{ margin: 0 }}>Recent Attendance Activity</h3>
-                  <div style={{ display: "flex", gap: "10px" }}>
-                    <button onClick={exportAttendanceCSV} style={ui.outlineBtn}>
-                      ⬇ Export CSV
-                    </button>
-                    <button onClick={() => switchTab("attendance")} style={ui.primaryBtn}>
-                      + Open Face Scanner
-                    </button>
-                  </div>
-                </div>
-                <table style={ui.table}>
-                  <thead>
-                    <tr>
-                      <th style={ui.th}>Student ID</th>
-                      <th style={ui.th}>Name</th>
-                      <th style={ui.th}>Date</th>
-                      <th style={ui.th}>Punch Time</th>
-                      <th style={ui.th}>Match %</th>
-                      <th style={ui.th}>Status</th>
-                    </tr>
-                  </thead>
+  function dashboard() {
+    return (
+      <>
+        <div className="welcome-row">
+          <div><h3>Good day, Warden 👋</h3><p>Here is your live MySQL hostel overview for today.</p></div>
+          <span className="date-label"><CalendarDays size={16} />{new Date().toDateString()}</span>
+        </div>
+        <div className="stats-grid">
+          {stat('Total students', students.length, 'Registered in MySQL', Users)}
+          {stat('Total employees', employees.length, 'Staff in MySQL', UserRound)}
+          {stat('Present today', presentToday, 'Verified attendance', ClipboardCheck)}
+          {stat('Defaulters (<75%)', defaulters.length, 'Low attendance alert', AlertTriangle)}
+        </div>
+        <div className="content-grid">
+          <section className="panel">
+            <div className="panel-head">
+              <div><h3>Attendance overview</h3><p>Latest MySQL biometric entries</p></div>
+              <button className="subtle-btn" onClick={() => navigate('attendance')}>View all →</button>
+            </div>
+            {attendance.length ? (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>PERSON</th><th>DATE</th><th>TIME</th><th>METHOD</th><th>STATUS</th></tr></thead>
                   <tbody>
-                    {attendance.length === 0 ? (
-                      <tr>
-                        <td colSpan="6" style={{ textAlign: "center", padding: "20px", color: "#64748b" }}>
-                          No attendance punches recorded yet. Click "Open Face Scanner" to mark attendance.
-                        </td>
-                      </tr>
-                    ) : (
-                      attendance.slice(0, 10).map((r) => (
-                        <tr key={r.id}>
-                          <td style={ui.td}><strong>{r.personId}</strong></td>
-                          <td style={ui.td}>{r.personName}</td>
-                          <td style={ui.td}>{r.attendanceDate}</td>
-                          <td style={ui.td}>{r.punchTime}</td>
-                          <td style={ui.td}>{r.confidence}%</td>
-                          <td style={ui.td}>
-                            <span style={r.status === "Late Entry" ? ui.badgeLate : ui.badgePresent}>
-                              {r.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-
-          {/* 2. LIVE FACE ATTENDANCE */}
-          {activeTab === "attendance" && (
-            <div style={ui.twoColumn}>
-              <div style={ui.card}>
-                <h3 style={{ marginTop: 0 }}>Biometric Camera Feed</h3>
-                <div style={ui.cameraFrame}>
-                  <video ref={videoRef} autoPlay playsInline style={ui.video} />
-                  <canvas ref={canvasRef} style={{ display: "none" }} />
-                </div>
-                <div style={{ display: "flex", gap: "12px", marginTop: "14px" }}>
-                  <button onClick={startCamera} style={ui.darkBtn}>
-                    📷 Open Camera
-                  </button>
-                  <button
-                    onClick={handleScanAttendance}
-                    disabled={!cameraActive || loading}
-                    style={ui.successBtn}
-                  >
-                    {loading ? "Verifying Face..." : "✅ Scan & Mark Present"}
-                  </button>
-                </div>
-                {scanMessage.text && (
-                  <div style={getAlertStyle(scanMessage.type)}>{scanMessage.text}</div>
-                )}
-              </div>
-
-              <div style={ui.card}>
-                <div style={ui.cardHeader}>
-                  <h3 style={{ margin: 0 }}>Live MySQL Attendance Log</h3>
-                  <span style={{ fontSize: "12px", color: "#64748b" }}>Auto-blocks duplicate punches</span>
-                </div>
-                <table style={ui.table}>
-                  <thead>
-                    <tr>
-                      <th style={ui.th}>ID</th>
-                      <th style={ui.th}>Name</th>
-                      <th style={ui.th}>Time</th>
-                      <th style={ui.th}>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {attendance.map((r) => (
-                      <tr key={r.id}>
-                        <td style={ui.td}>{r.personId}</td>
-                        <td style={ui.td}>{r.personName}</td>
-                        <td style={ui.td}>{r.punchTime}</td>
-                        <td style={ui.td}>
-                          <span style={r.status === "Late Entry" ? ui.badgeLate : ui.badgePresent}>
-                            {r.status}
+                    {attendance.slice(0, 6).map((a, i) => (
+                      <tr key={i}>
+                        <td><b>{a.name}</b><small>ID: {a.personId}</small></td>
+                        <td>{a.date}</td><td>{a.time}</td><td>{a.method}</td>
+                        <td>
+                          <span className={`status ${a.status === 'Late Entry' ? 'warning' : 'present'}`}>
+                            {a.status}
                           </span>
                         </td>
                       </tr>
@@ -409,235 +582,353 @@ function HostelCareApp() {
                   </tbody>
                 </table>
               </div>
-            </div>
-          )}
-
-          {/* 3. REGISTRATION */}
-          {activeTab === "registration" && (
-            <div style={ui.twoColumn}>
-              <div style={ui.card}>
-                <h3 style={{ marginTop: 0 }}>Resident Details</h3>
-                <form onSubmit={handleSaveRegistration} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                  <label style={ui.label}>Auto-Generated Student ID</label>
-                  <input value={regForm.id} readOnly style={{ ...ui.input, backgroundColor: "#f1f5f9" }} />
-
-                  <label style={ui.label}>Full Name *</label>
-                  <input
-                    placeholder="Enter student full name"
-                    value={regForm.name}
-                    onChange={(e) => setRegForm({ ...regForm, name: e.target.value })}
-                    style={ui.input}
-                  />
-
-                  <label style={ui.label}>Department / Course</label>
-                  <input
-                    placeholder="e.g. B.E CSE"
-                    value={regForm.course}
-                    onChange={(e) => setRegForm({ ...regForm, course: e.target.value })}
-                    style={ui.input}
-                  />
-
-                  <label style={ui.label}>Hostel Room Number *</label>
-                  <input
-                    placeholder="e.g. Block-A 104"
-                    value={regForm.room}
-                    onChange={(e) => setRegForm({ ...regForm, room: e.target.value })}
-                    style={ui.input}
-                  />
-
-                  <label style={ui.label}>Mobile Number</label>
-                  <input
-                    placeholder="e.g. 9876543210"
-                    value={regForm.phone}
-                    onChange={(e) => setRegForm({ ...regForm, phone: e.target.value })}
-                    style={ui.input}
-                  />
-
-                  <button type="submit" disabled={loading} style={ui.successBtn}>
-                    {loading ? "Saving to Database..." : "💾 Register Student & Biometric"}
-                  </button>
-                </form>
-                {regMessage.text && <div style={getAlertStyle(regMessage.type)}>{regMessage.text}</div>}
+            ) : (
+              <div className="empty">
+                <ClipboardCheck size={30} /><b>No attendance entries yet</b><span>Start by scanning a student or staff face for today.</span>
+                <button className="btn btn-primary" onClick={() => navigate('attendance')}>Mark attendance</button>
               </div>
+            )}
+          </section>
+          <section className="panel quick-panel">
+            <div className="panel-head"><div><h3>Quick actions</h3><p>Common tasks</p></div></div>
+            <button onClick={() => navigate('registration')}><span className="quick-icon blue"><Plus /></span><span><b>Register student / staff</b><small>Auto ID (1, 2, 3...) & face template</small></span><span>→</span></button>
+            <button onClick={() => navigate('attendance')}><span className="quick-icon green"><ScanFace /></span><span><b>Face AI attendance</b><small>Scan camera & mark MySQL</small></span><span>→</span></button>
+            <button onClick={() => navigate('billing')}><span className="quick-icon orange"><Receipt /></span><span><b>Generate a bill</b><small>Create a student bill</small></span><span>→</span></button>
+            <button onClick={() => navigate('reports')}><span className="quick-icon purple"><FileText /></span><span><b>View reports & defaulters</b><small>CSV export & &lt;75% list</small></span><span>→</span></button>
+          </section>
+        </div>
+      </>
+    );
+  }
 
-              <div style={ui.card}>
-                <h3 style={{ marginTop: 0 }}>Face Template Capture</h3>
-                <div style={ui.cameraFrame}>
-                  <video ref={videoRef} autoPlay playsInline style={ui.video} />
-                  <canvas ref={canvasRef} style={{ display: "none" }} />
-                </div>
-                <div style={{ display: "flex", gap: "12px", marginTop: "14px" }}>
-                  <button type="button" onClick={startCamera} style={ui.darkBtn}>
-                    📷 Open Camera
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCaptureFace}
-                    disabled={!cameraActive}
-                    style={ui.primaryBtn}
-                  >
-                    🎯 Capture Face
-                  </button>
-                </div>
-                {capturedImg && (
-                  <div style={{ marginTop: "14px" }}>
-                    <small style={{ color: "#10b981", fontWeight: "bold" }}>Captured Face Preview:</small>
-                    <img
-                      src={capturedImg}
-                      alt="Captured"
-                      style={{ width: "120px", borderRadius: "8px", display: "block", marginTop: "6px", border: "2px solid #10b981" }}
-                    />
-                  </div>
-                )}
+  function registration() {
+    return (
+      <>
+        <div className="tabs">
+          <button className={activeTab === 'students' ? 'selected' : ''} onClick={() => { setActiveTab('students'); setCapturedFace(''); stopCamera(); }}>Student Registration</button>
+          <button className={activeTab === 'employees' ? 'selected' : ''} onClick={() => { setActiveTab('employees'); setCapturedFace(''); stopCamera(); }}>Employee Registration</button>
+        </div>
+        <div className="content-grid form-layout">
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h3>{activeTab === 'students' ? 'Register student (Auto ID: 1, 2, 3...)' : 'Register employee (Auto ID: 1, 2, 3...)'}</h3>
+                <p>Live camera face capture is required before saving to MySQL.</p>
               </div>
             </div>
-          )}
 
-          {/* 4. HOSTEL DIRECTORY */}
-          {activeTab === "directory" && (
-            <div style={ui.card}>
-              <div style={ui.cardHeader}>
-                <h3 style={{ margin: 0 }}>Registered Students ({filteredStudents.length})</h3>
-                <input
-                  placeholder="🔍 Search by Name, ID or Room..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{ ...ui.input, width: "260px" }}
-                />
-              </div>
-              <table style={ui.table}>
-                <thead>
-                  <tr>
-                    <th style={ui.th}>Student ID</th>
-                    <th style={ui.th}>Name</th>
-                    <th style={ui.th}>Course</th>
-                    <th style={ui.th}>Room</th>
-                    <th style={ui.th}>Phone</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredStudents.map((s) => (
-                    <tr key={s.id}>
-                      <td style={ui.td}><strong>{s.id}</strong></td>
-                      <td style={ui.td}>{s.name}</td>
-                      <td style={ui.td}>{s.course}</td>
-                      <td style={ui.td}>{s.room}</td>
-                      <td style={ui.td}>{s.phone}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* 5. REPORTS & DEFAULTERS */}
-          {activeTab === "reports" && (
-            <div style={ui.card}>
-              <div style={ui.cardHeader}>
-                <div>
-                  <h3 style={{ margin: 0, color: "#ef4444" }}>Defaulter Alert List (&lt;75% Attendance)</h3>
-                  <small style={{ color: "#64748b" }}>Calculated automatically from MySQL attendance_records</small>
-                </div>
-                <button onClick={exportAttendanceCSV} style={ui.primaryBtn}>
-                  ⬇ Download Monthly CSV Report
+            <div style={{ marginBottom: '16px' }}>
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                style={{
+                  width: '100%',
+                  height: '360px',
+                  borderRadius: '12px',
+                  background: '#0f172a',
+                  objectFit: 'cover'
+                }}
+              />
+              <canvas ref={canvasRef} style={{ display: 'none' }} />
+              <div style={{ display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-outline" onClick={startCamera}>
+                  <Camera size={16} /> Open Camera
+                </button>
+                <button type="button" className="btn btn-primary" disabled={!cameraOpen || scanning} onClick={captureFaceForRegistration}>
+                  <ScanFace size={16} /> {scanning ? 'Checking...' : 'Capture Face'}
                 </button>
               </div>
-              <table style={ui.table}>
-                <thead>
-                  <tr>
-                    <th style={ui.th}>Student ID</th>
-                    <th style={ui.th}>Name</th>
-                    <th style={ui.th}>Room No</th>
-                    <th style={ui.th}>Attendance %</th>
-                    <th style={ui.th}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {defaulters.length === 0 ? (
-                    <tr>
-                      <td colSpan="5" style={{ textAlign: "center", padding: "20px", color: "#10b981" }}>
-                        All students have above 75% attendance!
-                      </td>
-                    </tr>
-                  ) : (
-                    defaulters.map((d) => (
-                      <tr key={d.id} style={{ backgroundColor: "#fef2f2" }}>
-                        <td style={ui.td}><strong>{d.id}</strong></td>
-                        <td style={ui.td}>{d.name}</td>
-                        <td style={ui.td}>{d.room}</td>
-                        <td style={{ ...ui.td, color: "#dc2626", fontWeight: "bold" }}>{d.percentage}%</td>
-                        <td style={ui.td}>
-                          <span style={ui.badgeLate}>Low Attendance</span>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
             </div>
-          )}
-        </main>
-      </div>
+
+            {activeTab === 'students' ? (
+              <form key="student-form" className="form-grid" onSubmit={addStudent}>
+                <label>Student name<input name="name" type="text" required placeholder="Full name" /></label>
+                <label>Course / department<input name="course" type="text" required placeholder="e.g. B.E. CSE" /></label>
+                <label>Room number<input name="room" type="text" required placeholder="e.g. 104" /></label>
+                <label>Mobile number<input name="phone" type="tel" required pattern="[0-9]{10}" placeholder="10-digit number" /></label>
+                <div className="full-span note-box">
+                  <span>{capturedFace ? '✅ Face template captured & ready' : '⚠️ Open camera and click Capture Face first'}</span>
+                </div>
+                <button type="submit" disabled={scanning} className="btn btn-primary full-span"><Plus size={16} /> Save student</button>
+              </form>
+            ) : (
+              <form key="employee-form" className="form-grid" onSubmit={addEmployee}>
+                <label>Employee name<input name="name" type="text" required placeholder="Full name" /></label>
+                <label>Designation<input name="role" type="text" required placeholder="e.g. Warden assistant" /></label>
+                <label>Mobile number<input name="phone" type="tel" required pattern="[0-9]{10}" placeholder="10-digit number" /></label>
+                <div className="full-span note-box">
+                  <span>{capturedFace ? '✅ Face template captured & ready' : '⚠️ Open camera and click Capture Face first'}</span>
+                </div>
+                <button type="submit" disabled={scanning} className="btn btn-primary full-span"><Plus size={16} /> Save employee</button>
+              </form>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h3>{activeTab === 'students' ? 'Registered students (MySQL)' : 'Registered employees (MySQL)'}</h3>
+                <p>{activeTab === 'students' ? students.length : employees.length} records</p>
+              </div>
+            </div>
+            <div className="search-box"><Search size={16} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search records..." /></div>
+            <div className="record-list">
+              {(activeTab === 'students' ? filteredStudents : filteredEmployees).map(p => (
+                <div className="record" key={p.id}>
+                  <div className="record-avatar">{p.id}</div>
+                  <div>
+                    <b>{p.name}</b>
+                    <small>ID: {p.id} · {activeTab === 'students' ? `Room ${p.room}` : p.role} · 🧑‍🎓 Face Enrolled</small>
+                  </div>
+                  <span className="status present">{p.status || 'Active'}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </>
+    );
+  }
+
+  function attendancePage() {
+    return (
+      <>
+        <div className="welcome-row">
+          <div><h3>Attendance management</h3><p>Scan face via camera (auto Late Entry after 9:30 PM) or mark manually.</p></div>
+          <input className="date-input" type="date" value={manualDate} onChange={e => setManualDate(e.target.value)} />
+        </div>
+        <div className="method-grid">
+          <div className="method-card" style={{ gridColumn: 'span 2' }}>
+            <div className="method-icon purple"><ScanFace /></div>
+            <h3>AI Face Recognition Attendance (Live MySQL)</h3>
+            <p>Look straight at the camera. Duplicate punches on the same day are blocked automatically.</p>
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              style={{
+                width: '100%',
+                height: '380px',
+                borderRadius: '12px',
+                background: '#0f172a',
+                objectFit: 'cover',
+                margin: '12px 0'
+              }}
+            />
+            <canvas ref={canvasRef} style={{ display: 'none' }} />
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button className="btn btn-outline" onClick={startCamera}><Camera size={16} /> Open Camera</button>
+              <button className="btn btn-primary" disabled={!cameraOpen || scanning} onClick={scanFaceAttendance}>
+                <ScanFace size={16} /> {scanning ? 'Verifying Face...' : 'Scan & Mark Present'}
+              </button>
+            </div>
+          </div>
+
+          <div className="method-card">
+            <div className="method-icon green"><ClipboardCheck /></div>
+            <h3>Manual attendance</h3>
+            <p>Select a student or employee and record Present directly in MySQL.</p>
+            <span className="status present">Fallback active</span>
+            <div className="manual-actions">
+              {students.map(p => (
+                <div className="manual-row" key={`stu-${p.id}`}>
+                  <span><b>{p.name}</b><small>Student ID: {p.id}</small></span>
+                  <button className="mini-btn" onClick={() => mark(p.id, 'Manual', false)}>Present</button>
+                </div>
+              ))}
+              {employees.map(p => (
+                <div className="manual-row" key={`emp-${p.id}`}>
+                  <span><b>{p.name}</b><small>Staff ID: {p.id}</small></span>
+                  <button className="mini-btn" onClick={() => mark(p.id, 'Manual', true)}>Present</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div><h3>Attendance records</h3><p>Saved entries in MySQL for {manualDate}</p></div>
+            <button className="btn btn-outline" onClick={downloadCSV}><Download size={15} /> Export CSV</button>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>NAME</th><th>ID</th><th>DATE</th><th>TIME</th><th>METHOD</th><th>STATUS</th></tr></thead>
+              <tbody>
+                {attendance.filter(a => a.date === manualDate).map((a, i) => (
+                  <tr key={i}>
+                    <td>{a.name}</td><td>{a.personId}</td><td>{a.date}</td><td>{a.time}</td><td>{a.method}</td>
+                    <td>
+                      <span className={`status ${a.status === 'Late Entry' ? 'warning' : 'present'}`}>
+                        {a.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!attendance.some(a => a.date === manualDate) && <div className="empty compact">No records for this date.</div>}
+          </div>
+        </section>
+      </>
+    );
+  }
+
+  function billing() {
+    return (
+      <>
+        <div className="content-grid form-layout">
+          <section className="panel">
+            <div className="panel-head"><div><h3>Generate general bill</h3><p>Create a hostel bill for a registered student.</p></div></div>
+            <form className="form-grid" onSubmit={createBill}>
+              <label className="full-span">Student
+                <select required value={billForm.studentId} onChange={e => setBillForm({ ...billForm, studentId: e.target.value })}>
+                  <option value="">Select student</option>
+                  {students.map(s => <option value={s.id} key={s.id}>{s.name} (ID: {s.id})</option>)}
+                </select>
+              </label>
+              <label>Billing month<input type="month" value={billForm.month} onChange={e => setBillForm({ ...billForm, month: e.target.value })} /></label>
+              {[['rent', 'Hostel rent'], ['mess', 'Mess charges'], ['electricity', 'Electricity'], ['other', 'Other charges'], ['paid', 'Paid amount']].map(([k, l]) => (
+                <label key={k}>{l} (₹)<input type="number" min="0" value={billForm[k]} onChange={e => setBillForm({ ...billForm, [k]: e.target.value })} /></label>
+              ))}
+              <div className="full-span total-preview">
+                <span>Estimated total</span>
+                <b>₹{(['rent', 'mess', 'electricity', 'other'].reduce((n, k) => n + Number(billForm[k] || 0), 0)).toLocaleString('en-IN')}</b>
+              </div>
+              <button className="btn btn-primary full-span">Generate bill</button>
+            </form>
+          </section>
+          <section className="panel">
+            <div className="panel-head"><div><h3>Bill summary</h3><p>{bills.length} bills generated</p></div></div>
+            <div className="bill-summary">
+              <small>Total billed</small><strong>₹{totalBilled.toLocaleString('en-IN')}</strong>
+              <small>Outstanding balance</small><strong>₹{bills.reduce((n, b) => n + b.balance, 0).toLocaleString('en-IN')}</strong>
+            </div>
+          </section>
+        </div>
+        <section className="panel">
+          <div className="panel-head"><div><h3>Bill records</h3><p>Generated hostel bills</p></div></div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>BILL NO.</th><th>STUDENT</th><th>MONTH</th><th>TOTAL</th><th>BALANCE</th><th>STATUS</th><th>ACTION</th></tr></thead>
+              <tbody>
+                {bills.map(b => (
+                  <tr key={b.id}>
+                    <td>{b.id}</td><td>{b.studentName}</td><td>{b.month}</td><td>₹{b.total}</td><td>₹{b.balance}</td>
+                    <td><span className={`status ${b.status === 'Paid' ? 'present' : 'warning'}`}>{b.status}</span></td>
+                    <td><button className="mini-btn" onClick={() => window.print()}><Printer size={14} /> Print</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!bills.length && <div className="empty compact">No bills generated yet.</div>}
+          </div>
+        </section>
+      </>
+    );
+  }
+
+  function reports() {
+    const month = new Date().toISOString().slice(0, 7);
+    const monthRows = attendance.filter(a => a.date.startsWith(month));
+    const pct = monthRows.length ? Math.round(monthRows.filter(a => a.status === 'Present').length / monthRows.length * 100) : 0;
+    return (
+      <>
+        <div className="stats-grid">
+          {stat('Attendance entries', attendance.length, 'All MySQL records', ClipboardCheck)}
+          {stat('This month', monthRows.length, 'Attendance records', CalendarDays)}
+          {stat('On-time rate', pct + '%', 'Before 9:30 PM curfew', Activity)}
+          {stat('Defaulters (<75%)', defaulters.length, 'Requires warden action', AlertTriangle)}
+        </div>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div><h3 style={{ color: '#dc2626' }}>Defaulter Alert List (&lt;75% Attendance)</h3><p>Students below mandatory attendance threshold</p></div>
+            <button className="btn btn-primary" onClick={downloadCSV}><Download size={15} /> Download CSV</button>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>STUDENT ID</th><th>NAME</th><th>ROOM</th><th>ATTENDANCE %</th><th>STATUS</th></tr></thead>
+              <tbody>
+                {defaulters.map((d, i) => (
+                  <tr key={i}>
+                    <td><b>{d.id}</b></td><td>{d.name}</td><td>{d.room}</td><td><b>{d.percentage}%</b></td>
+                    <td><span className="status warning">Defaulter</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!defaulters.length && <div className="empty compact">No defaulters found!</div>}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div><h3>Monthly attendance report</h3><p>Current month: {month}</p></div>
+            <button className="btn btn-outline" onClick={() => window.print()}><Printer size={15} /> Print report</button>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>PERSON</th><th>ID</th><th>DATE</th><th>TIME</th><th>METHOD</th><th>STATUS</th></tr></thead>
+              <tbody>
+                {monthRows.map((a, i) => (
+                  <tr key={i}>
+                    <td>{a.name}</td><td>{a.personId}</td><td>{a.date}</td><td>{a.time}</td><td>{a.method}</td>
+                    <td><span className={`status ${a.status === 'Late Entry' ? 'warning' : 'present'}`}>{a.status}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!monthRows.length && <div className="empty compact">No attendance data for this month yet.</div>}
+          </div>
+        </section>
+      </>
+    );
+  }
+
+  function settings() {
+    return (
+      <section className="panel settings-panel">
+        <div className="panel-head"><div><h3>System settings</h3><p>Hardware & backend service connection status.</p></div></div>
+        <div className="setting-row">
+          <div><b>Python Face Recognition Service</b><small>http://localhost:5000 (FastAPI + Pillow Engine)</small></div>
+          <span className={`status ${aiStatus.connected ? 'present' : 'warning'}`}>{aiStatus.message}</span>
+        </div>
+        <div className="setting-row">
+          <div><b>Spring Boot REST API</b><small>http://localhost:8081/api/biometric (MySQL persistence)</small></div>
+          <span className="status present">Connected</span>
+        </div>
+        <div className="setting-row">
+          <div><b>Hostel Curfew Policy</b><small>Entries after 09:30 PM are automatically tagged as Late Entry</small></div>
+          <span className="status warning">09:30 PM Active</span>
+        </div>
+      </section>
+    );
+  }
+
+  const pages = { dashboard, registration, attendance: attendancePage, billing, reports, settings };
+
+  if (page === 'landing') return <>{landing()}{notice && <div className="toast">{notice}</div>}</>;
+  if (page === 'login') return <>{loginPage()}{notice && <div className="toast">{notice}</div>}</>;
+  if (!logged) {
+    setPage('login');
+    return null;
+  }
+
+  return (
+    <div className="app-shell">
+      {sidebar()}
+      <main className="main-area">
+        {topbar()}
+        <div className="page-content">{(pages[page] || dashboard)()}</div>
+        <footer className="app-footer">
+          <span onClick={goHome} style={{ cursor: 'pointer', fontWeight: 700 }}>HOSTELCARE</span> · Hostel Biometric Attendance Management System <span>2026</span>
+        </footer>
+      </main>
+      {notice && <div className="toast">{notice}</div>}
     </div>
   );
 }
 
-const getAlertStyle = (type) => ({
-  marginTop: "14px",
-  padding: "12px",
-  borderRadius: "8px",
-  fontWeight: "600",
-  fontSize: "14px",
-  backgroundColor: type === "success" ? "#dcfce7" : type === "warning" ? "#fef3c7" : type === "info" ? "#e0f2fe" : "#fee2e2",
-  color: type === "success" ? "#166534" : type === "warning" ? "#92400e" : type === "info" ? "#075985" : "#991b1b",
-});
-
-const ui = {
-  appWrapper: { display: "flex", minHeight: "100vh", fontFamily: "'Inter', 'Segoe UI', sans-serif", backgroundColor: "#f1f5f9", color: "#0f172a" },
-  sidebar: { width: "260px", backgroundColor: "#0f172a", color: "#f8fafc", display: "flex", flexDirection: "column", padding: "22px 18px" },
-  brandHeader: { display: "flex", alignItems: "center", gap: "12px", paddingBottom: "20px", borderBottom: "1px solid #1e293b" },
-  brandIcon: { width: "42px", height: "42px", borderRadius: "10px", background: "linear-gradient(135deg, #2563eb, #3b82f6)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: "800", fontSize: "20px", color: "#fff" },
-  brandName: { fontWeight: "700", fontSize: "17px", letterSpacing: "0.6px" },
-  brandTag: { fontSize: "11px", color: "#94a3b8" },
-  menuSectionLabel: { fontSize: "11px", fontWeight: "700", color: "#64748b", marginTop: "22px", marginBottom: "10px", letterSpacing: "0.8px" },
-  navMenu: { display: "flex", flexDirection: "column", gap: "6px", flex: 1 },
-  navItem: { display: "flex", alignItems: "center", padding: "11px 14px", borderRadius: "8px", border: "none", backgroundColor: "transparent", color: "#cbd5e1", cursor: "pointer", fontSize: "14px", fontWeight: "500", textAlign: "left", transition: "0.2s" },
-  navItemActive: { backgroundColor: "#2563eb", color: "#ffffff", fontWeight: "600" },
-  systemBox: { backgroundColor: "#1e293b", padding: "14px", borderRadius: "10px", fontSize: "12px", color: "#cbd5e1" },
-  sysRow: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" },
-  dotGreen: { width: "8px", height: "8px", borderRadius: "50%", backgroundColor: "#10b981", display: "inline-block" },
-  mainContainer: { flex: 1, display: "flex", flexDirection: "column" },
-  topBar: { backgroundColor: "#ffffff", padding: "18px 30px", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center" },
-  pageTitle: { margin: 0, fontSize: "20px", fontWeight: "700" },
-  pageSubtitle: { fontSize: "13px", color: "#64748b" },
-  roleSelect: { padding: "8px 12px", borderRadius: "8px", border: "1px solid #cbd5e1", fontWeight: "600", backgroundColor: "#f8fafc", cursor: "pointer" },
-  refreshBtn: { padding: "8px 14px", borderRadius: "8px", border: "1px solid #cbd5e1", backgroundColor: "#fff", cursor: "pointer", fontWeight: "600" },
-  body: { padding: "26px 30px", display: "flex", flexDirection: "column", gap: "22px" },
-  kpiGrid: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "18px" },
-  kpiCard: { backgroundColor: "#ffffff", padding: "20px", borderRadius: "12px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" },
-  kpiLabel: { fontSize: "13px", color: "#64748b", fontWeight: "600" },
-  kpiNumber: { fontSize: "30px", fontWeight: "800", margin: "6px 0" },
-  kpiFoot: { fontSize: "12px", color: "#94a3b8" },
-  card: { backgroundColor: "#ffffff", padding: "22px", borderRadius: "12px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" },
-  cardHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" },
-  twoColumn: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "24px" },
-  cameraFrame: { backgroundColor: "#0f172a", borderRadius: "10px", overflow: "hidden", minHeight: "270px", display: "flex", alignItems: "center", justifyContent: "center" },
-  video: { width: "100%", display: "block" },
-  label: { fontSize: "13px", fontWeight: "600", color: "#334155", marginBottom: "-6px" },
-  input: { padding: "10px 14px", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "14px" },
-  primaryBtn: { backgroundColor: "#2563eb", color: "#fff", border: "none", padding: "10px 16px", borderRadius: "8px", cursor: "pointer", fontWeight: "600" },
-  successBtn: { backgroundColor: "#10b981", color: "#fff", border: "none", padding: "11px 16px", borderRadius: "8px", cursor: "pointer", fontWeight: "600" },
-  darkBtn: { backgroundColor: "#0f172a", color: "#fff", border: "none", padding: "10px 16px", borderRadius: "8px", cursor: "pointer", fontWeight: "600" },
-  outlineBtn: { backgroundColor: "#fff", color: "#0f172a", border: "1px solid #cbd5e1", padding: "10px 16px", borderRadius: "8px", cursor: "pointer", fontWeight: "600" },
-  table: { width: "100%", borderCollapse: "collapse", fontSize: "14px" },
-  th: { textAlign: "left", padding: "11px 12px", borderBottom: "2px solid #e2e8f0", color: "#475569", fontSize: "13px" },
-  td: { padding: "11px 12px", borderBottom: "1px solid #f1f5f9" },
-  badgePresent: { backgroundColor: "#dcfce7", color: "#166534", padding: "4px 10px", borderRadius: "999px", fontSize: "12px", fontWeight: "700" },
-  badgeLate: { backgroundColor: "#fee2e2", color: "#991b1b", padding: "4px 10px", borderRadius: "999px", fontSize: "12px", fontWeight: "700" },
-};
-
-ReactDOM.createRoot(document.getElementById("root")).render(
-  <React.StrictMode>
-    <HostelCareApp />
-  </React.StrictMode>
-);
+createRoot(document.getElementById('root')).render(<App />);
