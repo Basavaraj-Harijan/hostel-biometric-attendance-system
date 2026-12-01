@@ -4,7 +4,7 @@ import {
   Home, Users, UserRound, Fingerprint, ScanFace, ClipboardCheck,
   Receipt, FileText, Settings, LogOut, Menu, Search, Plus,
   Printer, ShieldCheck, IndianRupee, CalendarDays, Activity, X,
-  Camera, Download, AlertTriangle
+  Camera, Download, AlertTriangle, CalendarCheck
 } from 'lucide-react';
 import './styles.css';
 
@@ -67,7 +67,6 @@ function App() {
     setTimeout(() => setNotice(''), 3800);
   };
 
-  // MySQL ನಿಂದ ಎಲ್ಲಾ ಡೇಟಾ ಸಿಂಕ್ ಮಾಡುವುದು
   async function syncFromMySQL() {
     try {
       const [stuRes, empRes, attRes, defRes] = await Promise.all([
@@ -85,7 +84,7 @@ function App() {
               name: r.personName,
               date: r.attendanceDate,
               time: r.punchTime,
-              method: 'Face AI',
+              method: r.confidence === 100 ? 'Manual' : 'Face AI',
               status: r.status || 'Present'
             }))
           : []
@@ -115,7 +114,6 @@ function App() {
     return () => stopCamera();
   }, []);
 
-  // Camera Helpers
   async function startCamera() {
     try {
       stopCamera();
@@ -155,11 +153,12 @@ function App() {
   const navigate = (target) => {
     stopCamera();
     setCapturedFace('');
+    setQuery('');
     setPage(target);
     setMobile(false);
+    syncFromMySQL();
   };
 
-  // 1. Registration ಗಾಗಿ ಮುಖ ಕ್ಯಾಪ್ಚರ್ ಮಾಡುವುದು
   async function captureFaceForRegistration() {
     const img = grabSnapshot();
     if (!img) return notify('⚠️ Open camera first!');
@@ -181,7 +180,6 @@ function App() {
     }
   }
 
-  // 2. Live Face Scan -> MySQL attendance_records ನಲ್ಲಿ Present / Late Entry ಮಾರ್ಕ್ ಮಾಡುವುದು
   async function scanFaceAttendance() {
     const img = grabSnapshot();
     if (!img) return notify('⚠️ Open camera first!');
@@ -221,6 +219,7 @@ function App() {
     ['Home', 'dashboard', Home],
     ['Registration', 'registration', Users],
     ['Attendance', 'attendance', ClipboardCheck],
+    ['Today Attendance', 'todayAttendance', CalendarCheck],
     ['Bill Details', 'billing', Receipt],
     ['Reports', 'reports', FileText],
     ['Settings', 'settings', Settings]
@@ -244,7 +243,6 @@ function App() {
     setPage('landing');
   }
 
-  // Student Registration -> ಮೊದಲು MySQL ನಿಂದ 1, 2, 3 ID ಪಡೆದು ನಂತರ Face AI ಗೆ ಎನ್‌ರೋಲ್ ಮಾಡುವುದು
   async function addStudent(e) {
     e.preventDefault();
     if (!capturedFace) {
@@ -276,7 +274,11 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ personId: autoId, personName: name, imageBase64: capturedFace })
       });
-      if (!faceRes.ok) throw new Error('Face enrollment failed');
+      const faceData = await faceRes.json();
+      if (!faceRes.ok) {
+        await fetch(`${SPRING_API}/students/${autoId}`, { method: 'DELETE' });
+        throw new Error(faceData.detail || 'Face enrollment failed');
+      }
 
       form.reset();
       setCapturedFace('');
@@ -290,7 +292,6 @@ function App() {
     }
   }
 
-  // Employee Registration -> ಮೊದಲು MySQL ನಿಂದ 1, 2, 3 ID ಪಡೆದು ನಂತರ Face AI ಗೆ EMP_1 ಹೆಸರಿನಲ್ಲಿ ಎನ್‌ರೋಲ್ ಮಾಡುವುದು
   async function addEmployee(e) {
     e.preventDefault();
     if (!capturedFace) {
@@ -321,7 +322,11 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ personId: `EMP_${autoId}`, personName: name, imageBase64: capturedFace })
       });
-      if (!faceRes.ok) throw new Error('Face enrollment failed');
+      const faceData = await faceRes.json();
+      if (!faceRes.ok) {
+        await fetch(`${SPRING_API}/employees/${autoId}`, { method: 'DELETE' });
+        throw new Error(faceData.detail || 'Face enrollment failed');
+      }
 
       form.reset();
       setCapturedFace('');
@@ -335,7 +340,26 @@ function App() {
     }
   }
 
-  // Manual Attendance -> MySQL
+  // Student ಅಥವಾ Employee ಡಿಲೀಟ್ ಮಾಡುವುದು (MySQL + Face AI ಎರಡರಿಂದಲೂ)
+  async function deletePerson(id, name, isEmployee = false) {
+    if (!window.confirm(`Are you sure you want to delete ${name} (ID: ${id})?`)) return;
+
+    const endpoint = isEmployee ? `${SPRING_API}/employees/${id}` : `${SPRING_API}/students/${id}`;
+    const faceId = isEmployee ? `EMP_${id}` : String(id);
+
+    try {
+      const dbRes = await fetch(endpoint, { method: 'DELETE' });
+      if (!dbRes.ok) throw new Error('Delete failed in MySQL');
+
+      await fetch(`${PYTHON_AI}/api/face/${faceId}`, { method: 'DELETE' }).catch(() => {});
+
+      await syncFromMySQL();
+      notify(`🗑️ ${name} (ID: ${id}) deleted from MySQL & Face AI!`);
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    }
+  }
+
   async function mark(id, type, isEmployee = false) {
     const person = (isEmployee ? employees : students).find(p => String(p.id) === String(id));
     const formattedId = isEmployee ? `EMP_${id}` : String(id);
@@ -358,17 +382,16 @@ function App() {
     }
   }
 
-  // Monthly CSV Download
-  function downloadCSV() {
-    if (!attendance.length) return notify('No attendance records to export.');
+  function downloadCSV(rowsToExport = attendance, filenamePrefix = 'HostelCare_Attendance') {
+    if (!rowsToExport.length) return notify('No attendance records to export.');
     const rows = [
       'Person ID,Name,Date,Time,Method,Status',
-      ...attendance.map(a => `${a.personId},"${a.name}",${a.date},${a.time},${a.method},${a.status}`)
+      ...rowsToExport.map(a => `${a.personId},"${a.name}",${a.date},${a.time},${a.method},${a.status}`)
     ];
     const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `HostelCare_Attendance_${today}.csv`;
+    a.download = `${filenamePrefix}_${today}.csv`;
     a.click();
   }
 
@@ -392,7 +415,8 @@ function App() {
     notify('Bill generated.');
   }
 
-  const presentToday = attendance.filter(a => a.date === today).length;
+  const todayRows = attendance.filter(a => a.date === today);
+  const presentToday = todayRows.length;
   const filteredStudents = students.filter(s => (s.name + String(s.id) + (s.room || '')).toLowerCase().includes(query.toLowerCase()));
   const filteredEmployees = employees.filter(s => (s.name + String(s.id) + (s.role || '')).toLowerCase().includes(query.toLowerCase()));
   const totalBilled = bills.reduce((n, b) => n + b.total, 0);
@@ -560,15 +584,15 @@ function App() {
         <div className="content-grid">
           <section className="panel">
             <div className="panel-head">
-              <div><h3>Attendance overview</h3><p>Latest MySQL biometric entries</p></div>
-              <button className="subtle-btn" onClick={() => navigate('attendance')}>View all →</button>
+              <div><h3>Today attendance overview</h3><p>Saved in MySQL for {today}</p></div>
+              <button className="subtle-btn" onClick={() => navigate('todayAttendance')}>View Today Page →</button>
             </div>
-            {attendance.length ? (
+            {todayRows.length ? (
               <div className="table-wrap">
                 <table>
                   <thead><tr><th>PERSON</th><th>DATE</th><th>TIME</th><th>METHOD</th><th>STATUS</th></tr></thead>
                   <tbody>
-                    {attendance.slice(0, 6).map((a, i) => (
+                    {todayRows.slice(0, 6).map((a, i) => (
                       <tr key={i}>
                         <td><b>{a.name}</b><small>ID: {a.personId}</small></td>
                         <td>{a.date}</td><td>{a.time}</td><td>{a.method}</td>
@@ -584,7 +608,7 @@ function App() {
               </div>
             ) : (
               <div className="empty">
-                <ClipboardCheck size={30} /><b>No attendance entries yet</b><span>Start by scanning a student or staff face for today.</span>
+                <ClipboardCheck size={30} /><b>No attendance entries for today yet</b><span>Start by scanning a student or staff face.</span>
                 <button className="btn btn-primary" onClick={() => navigate('attendance')}>Mark attendance</button>
               </div>
             )}
@@ -593,7 +617,7 @@ function App() {
             <div className="panel-head"><div><h3>Quick actions</h3><p>Common tasks</p></div></div>
             <button onClick={() => navigate('registration')}><span className="quick-icon blue"><Plus /></span><span><b>Register student / staff</b><small>Auto ID (1, 2, 3...) & face template</small></span><span>→</span></button>
             <button onClick={() => navigate('attendance')}><span className="quick-icon green"><ScanFace /></span><span><b>Face AI attendance</b><small>Scan camera & mark MySQL</small></span><span>→</span></button>
-            <button onClick={() => navigate('billing')}><span className="quick-icon orange"><Receipt /></span><span><b>Generate a bill</b><small>Create a student bill</small></span><span>→</span></button>
+            <button onClick={() => navigate('todayAttendance')}><span className="quick-icon orange"><CalendarCheck /></span><span><b>Today Attendance sheet</b><small>View all saved entries for {today}</small></span><span>→</span></button>
             <button onClick={() => navigate('reports')}><span className="quick-icon purple"><FileText /></span><span><b>View reports & defaulters</b><small>CSV export & &lt;75% list</small></span><span>→</span></button>
           </section>
         </div>
@@ -681,7 +705,24 @@ function App() {
                     <b>{p.name}</b>
                     <small>ID: {p.id} · {activeTab === 'students' ? `Room ${p.room}` : p.role} · 🧑‍🎓 Face Enrolled</small>
                   </div>
-                  <span className="status present">{p.status || 'Active'}</span>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <span className="status present">{p.status || 'Active'}</span>
+                    <button
+                      type="button"
+                      onClick={() => deletePerson(p.id, p.name, activeTab === 'employees')}
+                      style={{
+                        background: '#fee2e2',
+                        color: '#dc2626',
+                        border: '1px solid #fecaca',
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -696,7 +737,12 @@ function App() {
       <>
         <div className="welcome-row">
           <div><h3>Attendance management</h3><p>Scan face via camera (auto Late Entry after 9:30 PM) or mark manually.</p></div>
-          <input className="date-input" type="date" value={manualDate} onChange={e => setManualDate(e.target.value)} />
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <button className="btn btn-primary" onClick={() => navigate('todayAttendance')}>
+              <CalendarCheck size={16} /> View Today Attendance ({todayRows.length})
+            </button>
+            <input className="date-input" type="date" value={manualDate} onChange={e => setManualDate(e.target.value)} />
+          </div>
         </div>
         <div className="method-grid">
           <div className="method-card" style={{ gridColumn: 'span 2' }}>
@@ -750,7 +796,7 @@ function App() {
         <section className="panel">
           <div className="panel-head">
             <div><h3>Attendance records</h3><p>Saved entries in MySQL for {manualDate}</p></div>
-            <button className="btn btn-outline" onClick={downloadCSV}><Download size={15} /> Export CSV</button>
+            <button className="btn btn-outline" onClick={() => downloadCSV(attendance, 'All_Attendance')}><Download size={15} /> Export CSV</button>
           </div>
           <div className="table-wrap">
             <table>
@@ -771,6 +817,127 @@ function App() {
             {!attendance.some(a => a.date === manualDate) && <div className="empty compact">No records for this date.</div>}
           </div>
         </section>
+      </>
+    );
+  }
+
+  function todayAttendancePage() {
+    const onTimeCount = todayRows.filter(a => a.status === 'Present').length;
+    const lateCount = todayRows.filter(a => a.status === 'Late Entry').length;
+    const markedIds = new Set(todayRows.map(a => String(a.personId)));
+    const unmarkedStudents = students.filter(s => !markedIds.has(String(s.id)));
+
+    const filteredToday = todayRows.filter(a =>
+      (a.name + String(a.personId) + a.status + a.method).toLowerCase().includes(query.toLowerCase())
+    );
+
+    return (
+      <>
+        <div className="welcome-row">
+          <div>
+            <h3>Today&apos;s Saved Attendance ({today})</h3>
+            <p>All biometric and manual attendance records saved in MySQL today.</p>
+          </div>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button className="btn btn-outline" onClick={() => navigate('attendance')}>
+              <ScanFace size={16} /> + Mark More
+            </button>
+            <button className="btn btn-primary" onClick={() => downloadCSV(todayRows, 'Today_Attendance')}>
+              <Download size={16} /> Download Today CSV
+            </button>
+          </div>
+        </div>
+
+        <div className="stats-grid">
+          {stat('Total Marked Today', todayRows.length, `Date: ${today}`, CalendarCheck)}
+          {stat('On-Time (Present)', onTimeCount, 'Before 9:30 PM curfew', ClipboardCheck)}
+          {stat('Late Entry', lateCount, 'After 9:30 PM curfew', AlertTriangle)}
+          {stat('Pending / Absent', unmarkedStudents.length, 'Students not marked yet', Users)}
+        </div>
+
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h3>Saved Today Attendance List ({filteredToday.length})</h3>
+              <p>Live records from MySQL `attendance_records` table for {today}</p>
+            </div>
+            <button className="btn btn-outline" onClick={() => window.print()}>
+              <Printer size={15} /> Print Today Sheet
+            </button>
+          </div>
+
+          <div className="search-box">
+            <Search size={16} />
+            <input
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              placeholder="Search today's attendance by name, ID, or status..."
+            />
+          </div>
+
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>SL NO.</th>
+                  <th>PERSON NAME</th>
+                  <th>ID</th>
+                  <th>DATE</th>
+                  <th>PUNCH TIME</th>
+                  <th>METHOD</th>
+                  <th>STATUS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredToday.map((a, i) => (
+                  <tr key={i}>
+                    <td>{i + 1}</td>
+                    <td><b>{a.name}</b></td>
+                    <td>{a.personId}</td>
+                    <td>{a.date}</td>
+                    <td>{a.time}</td>
+                    <td>{a.method}</td>
+                    <td>
+                      <span className={`status ${a.status === 'Late Entry' ? 'warning' : 'present'}`}>
+                        {a.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!filteredToday.length && (
+              <div className="empty compact">
+                No attendance saved for today ({today}) yet. Go to <b>Attendance</b> to scan or mark present.
+              </div>
+            )}
+          </div>
+        </section>
+
+        {unmarkedStudents.length > 0 && (
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h3 style={{ color: '#dc2626' }}>Not Marked Today ({unmarkedStudents.length} Students)</h3>
+                <p>Quickly mark present if any student missed camera scan</p>
+              </div>
+            </div>
+            <div className="record-list">
+              {unmarkedStudents.map(s => (
+                <div className="record" key={s.id}>
+                  <div className="record-avatar">{s.id}</div>
+                  <div>
+                    <b>{s.name}</b>
+                    <small>ID: {s.id} · Room {s.room} · {s.course}</small>
+                  </div>
+                  <button className="mini-btn" onClick={() => mark(s.id, 'Manual', false)}>
+                    Mark Present
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </>
     );
   }
@@ -845,7 +1012,7 @@ function App() {
         <section className="panel">
           <div className="panel-head">
             <div><h3 style={{ color: '#dc2626' }}>Defaulter Alert List (&lt;75% Attendance)</h3><p>Students below mandatory attendance threshold</p></div>
-            <button className="btn btn-primary" onClick={downloadCSV}><Download size={15} /> Download CSV</button>
+            <button className="btn btn-primary" onClick={() => downloadCSV(attendance, 'Full_Report')}><Download size={15} /> Download CSV</button>
           </div>
           <div className="table-wrap">
             <table>
@@ -907,7 +1074,15 @@ function App() {
     );
   }
 
-  const pages = { dashboard, registration, attendance: attendancePage, billing, reports, settings };
+  const pages = {
+    dashboard,
+    registration,
+    attendance: attendancePage,
+    todayAttendance: todayAttendancePage,
+    billing,
+    reports,
+    settings
+  };
 
   if (page === 'landing') return <>{landing()}{notice && <div className="toast">{notice}</div>}</>;
   if (page === 'login') return <>{loginPage()}{notice && <div className="toast">{notice}</div>}</>;

@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/employees")
@@ -25,11 +26,20 @@ public class EmployeeController {
 
     @PostMapping
     public ResponseEntity<Employee> registerEmployee(@RequestBody Employee employee) {
-        employee.setId(null); // MySQL ತಾನಾಗಿಯೇ 1, 2, 3... Auto-Increment ಕೊಡುತ್ತದೆ
+        employee.setId(null);
         if (employee.getStatus() == null || employee.getStatus().isEmpty()) {
             employee.setStatus("Active");
         }
         Employee saved = employeeRepo.save(employee);
         return ResponseEntity.ok(saved);
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<?> deleteEmployee(@PathVariable Long id) {
+        if (!employeeRepo.existsById(id)) {
+            return ResponseEntity.status(404).body(Map.of("message", "Employee not found"));
+        }
+        employeeRepo.deleteById(id);
+        return ResponseEntity.ok(Map.of("message", "Employee deleted successfully"));
     }
 }
