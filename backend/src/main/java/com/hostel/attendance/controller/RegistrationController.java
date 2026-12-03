@@ -2,6 +2,9 @@ package com.hostel.attendance.controller;
 
 import com.hostel.attendance.model.Student;
 import com.hostel.attendance.repository.StudentRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.transaction.Transactional;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,28 +18,24 @@ public class RegistrationController {
 
     private final StudentRepository studentRepo;
 
+    @PersistenceContext
+    private EntityManager entityManager;
+
     public RegistrationController(StudentRepository studentRepo) {
         this.studentRepo = studentRepo;
     }
 
-    // 1. ಎಲ್ಲಾ ವಿದ್ಯಾರ್ಥಿಗಳ ಲಿಸ್ಟ್ ತರುವುದು (Dashboard & Registration List ಗಾಗಿ)
     @GetMapping
     public List<Student> getAllStudents() {
         return studentRepo.findAll();
     }
 
-    // 2. ಒಬ್ಬ ವಿದ್ಯಾರ್ಥಿಯ ವಿವರವನ್ನು ID ಮೂಲಕ ಪಡೆಯುವುದು
-    @GetMapping("/{id}")
-    public ResponseEntity<?> getStudentById(@PathVariable Long id) {
-        return studentRepo.findById(id)
-                .<ResponseEntity<?>>map(ResponseEntity::ok)
-                .orElse(ResponseEntity.status(404).body(Map.of("message", "Student not found with ID: " + id)));
-    }
-
-    // 3. ಹೊಸ ವಿದ್ಯಾರ್ಥಿಯನ್ನು 1, 2, 3... Auto-Increment ID ಯೊಂದಿಗೆ ಸೇವ್ ಮಾಡುವುದು
     @PostMapping
+    @Transactional
     public ResponseEntity<Student> registerStudent(@RequestBody Student student) {
-        student.setId(null); // MySQL ತಾನಾಗಿಯೇ 1, 2, 3... Auto-Increment ID ಕೊಡುತ್ತದೆ
+        long count = studentRepo.count();
+        entityManager.createNativeQuery("ALTER TABLE students AUTO_INCREMENT = " + (count + 1)).executeUpdate();
+        student.setId(null);
         if (student.getStatus() == null || student.getStatus().isEmpty()) {
             student.setStatus("Active");
         }
@@ -44,26 +43,40 @@ public class RegistrationController {
         return ResponseEntity.ok(saved);
     }
 
-    // 4. ವಿದ್ಯಾರ್ಥಿಯ ರೂಮ್/ಫೋನ್/ಸ್ಟೇಟಸ್ ಅಪ್‌ಡೇಟ್ ಮಾಡುವುದು
-    @PutMapping("/{id}")
-    public ResponseEntity<?> updateStudent(@PathVariable Long id, @RequestBody Student updated) {
-        return studentRepo.findById(id).map(existing -> {
-            if (updated.getName() != null) existing.setName(updated.getName());
-            if (updated.getCourse() != null) existing.setCourse(updated.getCourse());
-            if (updated.getRoom() != null) existing.setRoom(updated.getRoom());
-            if (updated.getPhone() != null) existing.setPhone(updated.getPhone());
-            if (updated.getStatus() != null) existing.setStatus(updated.getStatus());
-            return ResponseEntity.ok(studentRepo.save(existing));
-        }).orElse(ResponseEntity.status(404).body(Map.of("message", "Student not found")));
-    }
-
-    // 5. ವಿದ್ಯಾರ್ಥಿಯನ್ನು ಡಿಲೀಟ್ ಮಾಡುವುದು
     @DeleteMapping("/{id}")
+    @Transactional
     public ResponseEntity<?> deleteStudent(@PathVariable Long id) {
         if (!studentRepo.existsById(id)) {
             return ResponseEntity.status(404).body(Map.of("message", "Student not found"));
         }
+
+        // 1. ವಿದ್ಯಾರ್ಥಿಯನ್ನು ಡಿಲೀಟ್ ಮಾಡುವುದು
         studentRepo.deleteById(id);
-        return ResponseEntity.ok(Map.of("message", "Student deleted successfully"));
+        entityManager.flush();
+
+        // 2. ಡಿಲೀಟ್ ಆದ ನಂಬರ್ ಗಿಂತ ದೊಡ್ಡ ID ಗಳನ್ನು 1 ಕಡಿಮೆ ಮಾಡುವುದು (ಉದಾ: 4 -> 3)
+        List<Student> higherStudents = studentRepo.findAll().stream()
+                .filter(s -> s.getId() > id)
+                .sorted((a, b) -> Long.compare(a.getId(), b.getId()))
+                .toList();
+
+        for (Student s : higherStudents) {
+            Long oldId = s.getId();
+            Long newId = oldId - 1;
+            entityManager.createNativeQuery("UPDATE students SET id = :newId WHERE id = :oldId")
+                    .setParameter("newId", newId)
+                    .setParameter("oldId", oldId)
+                    .executeUpdate();
+            entityManager.createNativeQuery("UPDATE attendance_records SET person_id = :newId WHERE person_id = :oldId")
+                    .setParameter("newId", String.valueOf(newId))
+                    .setParameter("oldId", String.valueOf(oldId))
+                    .executeUpdate();
+        }
+
+        // 3. ಮುಂದಿನ ಹೊಸ ಎಂಟ್ರಿಗೆ AUTO_INCREMENT ಸರಿಪಡಿಸುವುದು (1, 2, 3, 4...)
+        long newCount = studentRepo.count();
+        entityManager.createNativeQuery("ALTER TABLE students AUTO_INCREMENT = " + (newCount + 1)).executeUpdate();
+
+        return ResponseEntity.ok(Map.of("message", "Student deleted and IDs reordered sequentially"));
     }
 }

@@ -58,6 +58,7 @@ def extract_face_vector(image_base64: str):
         img = ImageOps.equalize(img)
         img = img.resize((64, 64))
         vec = np.asarray(img, dtype=np.float32).flatten()
+        vec = vec - np.mean(vec)
         norm = np.linalg.norm(vec)
         if norm == 0:
             raise ValueError("Blank camera frame")
@@ -89,7 +90,7 @@ def enroll_face(req: FaceEnrollRequest):
             continue
         saved_vec = np.array(record["vector"], dtype=np.float32)
         similarity = float(np.dot(vec, saved_vec)) * 100
-        if similarity >= 85.0:
+        if similarity >= 82.0:
             raise HTTPException(
                 status_code=409,
                 detail=f"Duplicate face! Already registered as {record['personName']} (ID: {record['personId']})"
@@ -121,8 +122,8 @@ def verify_face(req: FaceCaptureRequest):
             best_score = similarity
             best_match = record
 
-    confidence = round(best_score * 100, 2)
-    if best_match is None or confidence < 75.0:
+    confidence = round(max(0.0, best_score) * 100, 2)
+    if best_match is None or confidence < 50.0:
         raise HTTPException(status_code=401, detail=f"Face not matched (Score: {confidence}%). Look straight at camera.")
 
     return {
@@ -136,8 +137,36 @@ def verify_face(req: FaceCaptureRequest):
 @app.delete("/api/face/{person_id}")
 def delete_face(person_id: str):
     templates = load_templates()
-    if str(person_id) in templates:
-        del templates[str(person_id)]
-        save_templates(templates)
-        return {"deleted": True, "personId": person_id}
-    return {"deleted": False, "message": "Face template not found"}
+    target = str(person_id)
+
+    if target in templates:
+        del templates[target]
+
+    # Student ID (ಸಂಖ್ಯೆ ಮಾತ್ರ ಇದ್ದರೆ) ಡಿಲೀಟ್ ಆದಾಗ ಮುಂದಿನ ID ಗಳನ್ನು 1 ಕಡಿಮೆ ಮಾಡುವುದು (4 -> 3)
+    if target.isdigit():
+        del_num = int(target)
+        new_templates = {}
+        for pid, record in sorted(templates.items(), key=lambda x: int(x[0]) if x[0].isdigit() else 999999):
+            if pid.isdigit() and int(pid) > del_num:
+                new_id = str(int(pid) - 1)
+                record["personId"] = new_id
+                new_templates[new_id] = record
+            else:
+                new_templates[pid] = record
+        templates = new_templates
+
+    # Employee ID (EMP_3) ಡಿಲೀಟ್ ಆದಾಗ EMP_4 -> EMP_3 ಮಾಡುವುದು
+    elif target.startswith("EMP_") and target[4:].isdigit():
+        del_num = int(target[4:])
+        new_templates = {}
+        for pid, record in templates.items():
+            if pid.startswith("EMP_") and pid[4:].isdigit() and int(pid[4:]) > del_num:
+                new_id = f"EMP_{int(pid[4:]) - 1}"
+                record["personId"] = new_id
+                new_templates[new_id] = record
+            else:
+                new_templates[pid] = record
+        templates = new_templates
+
+    save_templates(templates)
+    return {"deleted": True, "personId": person_id}
