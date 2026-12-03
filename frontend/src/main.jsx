@@ -26,7 +26,6 @@ function App() {
   const [logged, setLogged] = useState(false);
   const [mobile, setMobile] = useState(false);
 
-  // Live MySQL + Local State
   const [students, setStudents] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [attendance, setAttendance] = useState([]);
@@ -47,7 +46,6 @@ function App() {
   const [manualDate, setManualDate] = useState(today);
   const [activeTab, setActiveTab] = useState('students');
 
-  // Biometric Camera & Scanner States
   const [capturedFace, setCapturedFace] = useState('');
   const [scanning, setScanning] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -340,7 +338,6 @@ function App() {
     }
   }
 
-  // Student ಅಥವಾ Employee ಡಿಲೀಟ್ ಮಾಡುವುದು (MySQL + Face AI ಎರಡರಿಂದಲೂ)
   async function deletePerson(id, name, isEmployee = false) {
     if (!window.confirm(`Are you sure you want to delete ${name} (ID: ${id})?`)) return;
 
@@ -354,7 +351,7 @@ function App() {
       await fetch(`${PYTHON_AI}/api/face/${faceId}`, { method: 'DELETE' }).catch(() => {});
 
       await syncFromMySQL();
-      notify(`🗑️ ${name} (ID: ${id}) deleted from MySQL & Face AI!`);
+      notify(`🗑️ ${name} removed & remaining IDs reordered (1, 2, 3...)!`);
     } catch (err) {
       notify(`❌ ${err.message}`);
     }

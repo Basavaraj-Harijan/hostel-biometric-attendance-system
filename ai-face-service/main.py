@@ -142,31 +142,27 @@ def delete_face(person_id: str):
     if target in templates:
         del templates[target]
 
-    # Student ID (ಸಂಖ್ಯೆ ಮಾತ್ರ ಇದ್ದರೆ) ಡಿಲೀಟ್ ಆದಾಗ ಮುಂದಿನ ID ಗಳನ್ನು 1 ಕಡಿಮೆ ಮಾಡುವುದು (4 -> 3)
-    if target.isdigit():
-        del_num = int(target)
-        new_templates = {}
-        for pid, record in sorted(templates.items(), key=lambda x: int(x[0]) if x[0].isdigit() else 999999):
-            if pid.isdigit() and int(pid) > del_num:
-                new_id = str(int(pid) - 1)
-                record["personId"] = new_id
-                new_templates[new_id] = record
-            else:
-                new_templates[pid] = record
-        templates = new_templates
+    student_items = sorted(
+        [(int(k), v) for k, v in templates.items() if k.isdigit()],
+        key=lambda x: x[0]
+    )
+    emp_items = sorted(
+        [(int(k[4:]), v) for k, v in templates.items() if k.startswith("EMP_") and k[4:].isdigit()],
+        key=lambda x: x[0]
+    )
+    other_items = {k: v for k, v in templates.items() if not k.isdigit() and not (k.startswith("EMP_") and k[4:].isdigit())}
 
-    # Employee ID (EMP_3) ಡಿಲೀಟ್ ಆದಾಗ EMP_4 -> EMP_3 ಮಾಡುವುದು
-    elif target.startswith("EMP_") and target[4:].isdigit():
-        del_num = int(target[4:])
-        new_templates = {}
-        for pid, record in templates.items():
-            if pid.startswith("EMP_") and pid[4:].isdigit() and int(pid[4:]) > del_num:
-                new_id = f"EMP_{int(pid[4:]) - 1}"
-                record["personId"] = new_id
-                new_templates[new_id] = record
-            else:
-                new_templates[pid] = record
-        templates = new_templates
+    reindexed = {}
+    for idx, (_, rec) in enumerate(student_items, start=1):
+        new_id = str(idx)
+        rec["personId"] = new_id
+        reindexed[new_id] = rec
 
-    save_templates(templates)
+    for idx, (_, rec) in enumerate(emp_items, start=1):
+        new_id = f"EMP_{idx}"
+        rec["personId"] = new_id
+        reindexed[new_id] = rec
+
+    reindexed.update(other_items)
+    save_templates(reindexed)
     return {"deleted": True, "personId": person_id}
